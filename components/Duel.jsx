@@ -175,6 +175,7 @@ export default function Duel({ topik, demo, panggil, keluar }) {
             <div className="oper">
               <Murid mood="thinking" />
               <h2>Judging…</h2>
+              <p className="kecil">Reading both explanations and scoring them — this can take up to half a minute.</p>
             </div>
           )}
           {err && (
