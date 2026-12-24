@@ -1,5 +1,7 @@
 # Feynman
 
+![Feynman home screen](docs/screenshot-home.png)
+
 You don't truly understand a topic until you can teach it.
 
 Feynman flips the tutor: **you explain a topic in your own words, and an AI student asks the questions.** It never lectures or gives answers — it stays genuinely confused by jargon you can't unpack, vague hand-waving, and logical jumps, one question at a time, until your explanation is airtight. When you've demonstrated solid understanding, the session ends with a **report**: a mastery score, the concepts you explained convincingly, the gaps you closed during the session, and what's still shaky.
