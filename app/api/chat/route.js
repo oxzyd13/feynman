@@ -1,26 +1,54 @@
-import { SYSTEM_PROMPT, REPORT_PROMPT } from '@/lib/prompt';
+import { SYSTEM_PROMPT, REPORT_PROMPT, QUIZ_PROMPT, GRADE_PROMPT } from '@/lib/prompt';
 import { tanyaGemini, kontenKeParts } from '@/lib/gemini';
 
-// mode: "chat" (sesi belajar) | "report" (laporan akhir, JSON)
+function parseJson(teks) {
+  const bersih = teks.replace(/```json|```/g, '').trim();
+  return JSON.parse(bersih.slice(bersih.indexOf('{'), bersih.lastIndexOf('}') + 1));
+}
+
+function transkrip(contents) {
+  return contents
+    .map((c) => `${c.role === 'murid' ? 'STUDENT' : 'TEACHER (user)'}: ${c.text}`)
+    .join('\n\n');
+}
+
+// mode: "chat" (sesi belajar) | "report" (laporan) | "quiz" (3 soal) | "grade" (nilai jawaban)
 export async function POST(req) {
-  const { key, mode, topik, contents } = await req.json();
+  const { key, mode, topik, contents, extra } = await req.json();
   if (!key) return Response.json({ error: 'Missing API key' }, { status: 400 });
   if (!Array.isArray(contents) || contents.length === 0)
     return Response.json({ error: 'Empty conversation' }, { status: 400 });
 
   try {
     if (mode === 'report') {
-      const transkrip = contents
-        .map((c) => `${c.role === 'murid' ? 'STUDENT' : 'TEACHER (user)'}: ${c.text}`)
-        .join('\n\n');
       const hasil = await tanyaGemini(key, [
-        { role: 'user', parts: [{ text: `${REPORT_PROMPT}\n\n=== TRANSCRIPT ===\n\n${transkrip}` }] },
+        { role: 'user', parts: [{ text: `${REPORT_PROMPT}\n\n=== TRANSCRIPT ===\n\n${transkrip(contents)}` }] },
       ]);
-      const bersih = hasil.replace(/```json|```/g, '').trim();
-      const json = JSON.parse(bersih.slice(bersih.indexOf('{'), bersih.lastIndexOf('}') + 1));
-      return Response.json({ report: json });
+      return Response.json({ report: parseJson(hasil) });
     }
 
+    if (mode === 'quiz') {
+      const hasil = await tanyaGemini(key, [
+        { role: 'user', parts: [{ text: `${QUIZ_PROMPT}\n\n=== TRANSCRIPT ===\n\n${transkrip(contents)}` }] },
+      ]);
+      return Response.json({ quiz: parseJson(hasil).questions });
+    }
+
+    if (mode === 'grade') {
+      const hasil = await tanyaGemini(key, [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `${GRADE_PROMPT}\n\n=== TRANSCRIPT (for context) ===\n\n${transkrip(contents)}\n\n=== QUIZ ANSWERS ===\n\n${JSON.stringify(extra)}`,
+            },
+          ],
+        },
+      ]);
+      return Response.json({ grading: parseJson(hasil) });
+    }
+
+    // mode "chat"
     const parts = kontenKeParts(contents);
     // system prompt disuntik sebagai bagian pertama dari giliran user pertama
     parts[0].parts[0].text = `${SYSTEM_PROMPT}\n\n[Topic context: the user is teaching: ${topik}]\n\n${parts[0].parts[0].text}`;

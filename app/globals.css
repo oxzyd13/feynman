@@ -120,3 +120,35 @@ footer {
 .rlemah { color: var(--muted); font-size: 0.88rem; margin: 6px 0; }
 .raksi { display: flex; gap: 8px; margin-top: 6px; }
 
+.statbar {
+  display: flex; gap: 16px; align-items: baseline;
+  font-family: -apple-system, 'Segoe UI', sans-serif;
+  font-size: 0.88rem; color: var(--muted);
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 4px; padding: 10px 16px; margin-bottom: 24px;
+}
+.statbar .lvl { font-weight: 700; color: var(--accent); }
+
+.kolom-kirim { display: flex; flex-direction: column; gap: 8px; }
+button.rekam {
+  background: #b45309; border-color: #b45309; color: #fff;
+}
+.quiz-offer { margin-top: 26px; }
+.quiz { margin-top: 14px; }
+.qsoal { margin-bottom: 16px; }
+.qsoal textarea { min-height: 70px; margin-top: 8px; }
+.qhasil {
+  border-left: 3px solid var(--line);
+  padding: 8px 14px; margin-bottom: 12px;
+}
+.qhasil .qverdict {
+  font-family: -apple-system, 'Segoe UI', sans-serif;
+  font-size: 0.8rem; color: var(--muted);
+}
+.qhasil.pass { border-left-color: var(--accent); }
+.qhasil.pass .qverdict { color: var(--accent); font-weight: 700; }
+.qhasil.partial { border-left-color: var(--amber); }
+.qhasil.partial .qverdict { color: var(--amber); font-weight: 700; }
+.qhasil.miss { border-left-color: #b45309; }
+.qhasil.miss .qverdict { color: #b45309; font-weight: 700; }
+

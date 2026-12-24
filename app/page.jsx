@@ -1,9 +1,11 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { simpanSesi, semuaTopik, hapusTopik } from '@/lib/riwayat';
+import { tambahXP, catatHari, status as statusGamifikasi } from '@/lib/gamifikasi';
 
 const KUNCI_KEY = 'feynman.apikey';
+const KUNCI_SUARA = 'feynman.suara';
 const CONTOH = ['Why the sky is blue', 'How Wi-Fi works', 'Supply and demand', 'Photosynthesis'];
 
 export default function Halaman() {
@@ -17,10 +19,16 @@ export default function Halaman() {
   const [err, setErr] = useState(null);
   const [laporan, setLaporan] = useState(null);
   const [riwayat, setRiwayat] = useState([]);
+  const [stat, setStat] = useState(null); // XP / level / streak
+  const [suaraAktif, setSuaraAktif] = useState(false); // TTS
+  const [rekam, setRekam] = useState(false); // mic
+  const [quiz, setQuiz] = useState(null); // {soal, jawaban, grading}
   const akhirRef = useRef(null);
+  const recogRef = useRef(null);
 
   function muatRiwayat() {
     setRiwayat(semuaTopik());
+    setStat(statusGamifikasi());
   }
 
   useEffect(() => {
@@ -29,12 +37,69 @@ export default function Halaman() {
       setKey(k);
       setKeyTersimpan(true);
     }
+    setSuaraAktif(localStorage.getItem(KUNCI_SUARA) === '1');
     muatRiwayat();
   }, []);
 
   useEffect(() => {
     akhirRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [isi, sibuk]);
+
+  // ====== TTS: bacakan balasan murid ======
+  function ucapkan(teks) {
+    if (!suaraAktif || typeof window === 'undefined' || !window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(teks);
+    u.rate = 1.02;
+    window.speechSynthesis.speak(u);
+  }
+
+  function toggleSuara() {
+    const baru = !suaraAktif;
+    setSuaraAktif(baru);
+    localStorage.setItem(KUNCI_SUARA, baru ? '1' : '0');
+    if (!baru && typeof window !== 'undefined') window.speechSynthesis?.cancel();
+  }
+
+  // ====== Voice input (Web Speech API) ======
+  const hentikanRekam = useCallback(() => {
+    recogRef.current?.stop();
+    setRekam(false);
+  }, []);
+
+  function mulaiRekam() {
+    const SR = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    if (!SR) {
+      setErr('Voice input is not supported in this browser — try Chrome or Edge, or just type.');
+      return;
+    }
+    if (rekam) return hentikanRekam();
+    const r = new SR();
+    r.lang = navigator.language || 'en-US';
+    r.interimResults = true;
+    r.continuous = true;
+    const dasar = draf ? draf + ' ' : '';
+    let finalTeks = dasar;
+    r.onresult = (e) => {
+      let interim = '';
+      for (let i = 0; i < e.results.length; i++) {
+        const t = e.results[i][0].transcript;
+        if (e.results[i].isFinal) finalTeks += t + ' ';
+        else interim = t;
+      }
+      setDraf((finalTeks + interim).trimStart());
+    };
+    r.onend = () => setRekam(false);
+    r.onerror = () => setRekam(false);
+    recogRef.current = r;
+    setRekam(true);
+    r.start();
+  }
+
+  useEffect(() => () => {
+    recogRef.current?.stop();
+    if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
+  }, []);
 
   function simpanKey() {
     if (!key.trim()) return;
@@ -46,6 +111,7 @@ export default function Halaman() {
   function kirim(pesan) {
     const teks = (pesan ?? draf).trim();
     if (!teks || sibuk) return;
+    if (rekam) hentikanRekam();
     setDraf('');
     setErr(null);
     setSibuk(true);
@@ -62,6 +128,7 @@ export default function Halaman() {
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setIsi((s) => [...s, { role: 'murid', text: j.balasan }]);
+        ucapkan(j.balasan);
         if (j.selesai) mintaLaporan([...baru, { role: 'murid', text: j.balasan }]);
       })
       .catch((e) => setErr(e.message))
@@ -80,41 +147,87 @@ export default function Halaman() {
         if (j.error) throw new Error(j.error);
         setLaporan(j.report);
         simpanSesi({ topic: topik, ...j.report });
+        tambahXP(j.report.mastery || 0);
+        catatHari();
         muatRiwayat();
         setTahap('selesai');
       })
       .catch((e) => {
-        // laporan gagal → sesi tetap selesai, tampilkan tanpa laporan
         setTahap('selesai');
         setErr('Session ended, but the report failed: ' + e.message);
       })
       .finally(() => setSibuk(false));
   }
 
-  function mulai() {
-    if (!topik.trim() || !key.trim()) return;
-    setErr(null);
-    setIsi([
-      {
-        role: 'guru',
-        text: `I want to teach you about: ${topik}. Ask me to explain it in my own words.`,
-      },
-    ]);
+  // ====== Blind-spot quiz ======
+  function mulaiQuiz() {
+    setQuiz({ soal: null, jawaban: [], grading: null });
+    fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, mode: 'quiz', topik, contents: isi }),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.error) throw new Error(j.error);
+        setQuiz((q) => ({ ...q, soal: j.quiz }));
+      })
+      .catch((e) => setErr('Quiz failed: ' + e.message));
+  }
+
+  function jawabQuiz(idx, teks) {
+    setQuiz((q) => {
+      const jawaban = [...(q.jawaban || [])];
+      jawaban[idx] = teks;
+      return { ...q, jawaban };
+    });
+  }
+
+  function kirimQuiz() {
+    if (!quiz?.soal) return;
     setSibuk(true);
     fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         key,
-        mode: 'chat',
+        mode: 'grade',
         topik,
-        contents: [{ role: 'guru', text: `I want to teach you about: ${topik}. Ask me to explain it in my own words.` }],
+        contents: isi,
+        extra: quiz.soal.map((s, i) => ({ question: s, answer: quiz.jawaban[i] || '' })),
       }),
     })
       .then((r) => r.json())
       .then((j) => {
         if (j.error) throw new Error(j.error);
+        setQuiz((q) => ({ ...q, grading: j.grading }));
+        const bonus = j.grading.results.reduce(
+          (a, r) => a + (r.verdict === 'pass' ? 10 : r.verdict === 'partial' ? 5 : 0),
+          0
+        );
+        tambahXP(bonus);
+        muatRiwayat();
+      })
+      .catch((e) => setErr('Grading failed: ' + e.message))
+      .finally(() => setSibuk(false));
+  }
+
+  function mulai() {
+    if (!topik.trim() || !key.trim()) return;
+    setErr(null);
+    const pembuka = `I want to teach you about: ${topik}. Ask me to explain it in my own words.`;
+    setIsi([{ role: 'guru', text: pembuka }]);
+    setSibuk(true);
+    fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, mode: 'chat', topik, contents: [{ role: 'guru', text: pembuka }] }),
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.error) throw new Error(j.error);
         setIsi((s) => [...s, { role: 'murid', text: j.balasan }]);
+        ucapkan(j.balasan);
         setTahap('sesi');
       })
       .catch((e) => setErr(e.message))
@@ -122,23 +235,33 @@ export default function Halaman() {
   }
 
   function ulang(prefill = '') {
+    if (typeof window !== 'undefined') window.speechSynthesis?.cancel();
     setTahap('mulai');
     setIsi([]);
     setLaporan(null);
+    setQuiz(null);
     setTopik(prefill);
     setErr(null);
     muatRiwayat();
   }
 
-  // ====== MULAI: kunci API + topik ======
+  // ====== MULAI: kunci API + topik + mastery map ======
   if (tahap === 'mulai') {
     return (
       <div className="wrap">
         <h1>Feynman</h1>
         <p className="sub">
-          You don't truly understand a topic until you can teach it. Explain yours to a curious
-          student that won't stop asking questions.
+          You don't truly understand a topic until you can teach it. Explain yours — out loud or in
+          text — to a curious student that won't stop asking questions.
         </p>
+
+        {stat && stat.xp > 0 && (
+          <div className="statbar">
+            <span className="lvl">{stat.level}</span>
+            <span>{stat.xp} XP{stat.levelBerikut && ` · ${stat.keBerikut} to ${stat.levelBerikut.nama}`}</span>
+            <span className="streak">🔥 {stat.totalHari} day{stat.totalHari > 1 ? 's' : ''}</span>
+          </div>
+        )}
 
         <div className="start">
           <div>
@@ -236,7 +359,7 @@ export default function Halaman() {
     );
   }
 
-  // ====== SELESAI: laporan ======
+  // ====== SELESAI: laporan + quiz ======
   if (tahap === 'selesai' && laporan) {
     const warna = laporan.mastery >= 70 ? 'var(--accent)' : laporan.mastery >= 40 ? 'var(--amber)' : '#b45309';
     return (
@@ -250,6 +373,14 @@ export default function Halaman() {
             <span className="skor" style={{ color: warna }}>{laporan.mastery}</span>
             <span style={{ color: 'var(--muted)' }}>/ 100 demonstrated understanding</span>
           </div>
+
+          {stat && (
+            <p className="statbar" style={{ marginTop: 10 }}>
+              <span className="lvl">{stat.level}</span>
+              <span>{stat.xp} XP{stat.levelBerikut && ` · ${stat.keBerikut} to ${stat.levelBerikut.nama}`}</span>
+              <span className="streak">🔥 {stat.totalHari} day streak</span>
+            </p>
+          )}
 
           <h3 className="bagian">Solid</h3>
           <ul>{laporan.strong?.map((s, i) => <li key={i}>{s}</li>)}</ul>
@@ -275,7 +406,57 @@ export default function Halaman() {
             </>
           )}
 
-          <button style={{ marginTop: 26 }} onClick={ulang}>Teach another topic</button>
+          {/* ===== Blind-spot quiz ===== */}
+          {!quiz && (
+            <div className="quiz-offer">
+              <h3 className="bagian">Blind spots</h3>
+              <p style={{ marginTop: 4 }}>
+                Explaining well is not the same as understanding. Take a 3-question check and find
+                out which is which — worth up to 30 bonus XP.
+              </p>
+              <button onClick={mulaiQuiz} disabled={sibuk}>Test my understanding</button>
+            </div>
+          )}
+
+          {quiz && !quiz.soal && <p className="status">writing your quiz…</p>}
+
+          {quiz?.soal && !quiz.grading && (
+            <div className="quiz">
+              <h3 className="bagian">Check-understanding quiz</h3>
+              {quiz.soal.map((s, i) => (
+                <div key={i} className="qsoal">
+                  <p><strong>{i + 1}.</strong> {s}</p>
+                  <textarea
+                    value={quiz.jawaban[i] || ''}
+                    onChange={(e) => jawabQuiz(i, e.target.value)}
+                    placeholder="Answer in your own words…"
+                    aria-label={`Answer to question ${i + 1}`}
+                  />
+                </div>
+              ))}
+              <button onClick={kirimQuiz} disabled={sibuk || quiz.jawaban.filter(Boolean).length < quiz.soal.length}>
+                Submit answers
+              </button>
+            </div>
+          )}
+
+          {quiz?.grading && (
+            <div className="quiz">
+              <h3 className="bagian">Quiz results</h3>
+              {quiz.grading.results.map((r, i) => (
+                <div key={i} className={`qhasil ${r.verdict}`}>
+                  <span className="qverdict">{r.verdict === 'pass' ? '✓ pass' : r.verdict === 'partial' ? '~ partial' : '✗ miss'}</span>
+                  <p>{r.feedback}</p>
+                </div>
+              ))}
+              <p style={{ marginTop: 10 }}>{quiz.grading.overall}</p>
+            </div>
+          )}
+
+          <div style={{ marginTop: 26, display: 'flex', gap: 10 }}>
+            <button onClick={ulang}>Teach another topic</button>
+            <button className="ghost" onClick={() => ulang(laporan.topic)}>Teach this again</button>
+          </div>
         </div>
       </div>
     );
@@ -286,7 +467,15 @@ export default function Halaman() {
     <div className="wrap">
       <div className="topik-bar">
         <span className="t">Teaching: {topik}</span>
-        <button className="ghost" style={{ fontSize: '0.75rem', padding: '4px 10px', marginLeft: 'auto' }} onClick={ulang}>
+        <button
+          className="ghost"
+          style={{ fontSize: '0.75rem', padding: '4px 10px', marginLeft: 'auto' }}
+          onClick={toggleSuara}
+          aria-pressed={suaraAktif}
+        >
+          {suaraAktif ? '🔊 voice on' : '🔇 voice off'}
+        </button>
+        <button className="ghost" style={{ fontSize: '0.75rem', padding: '4px 10px' }} onClick={ulang}>
           End session
         </button>
       </div>
@@ -314,11 +503,22 @@ export default function Halaman() {
           placeholder="Explain it in your own words…"
           aria-label="Your explanation"
         />
-        <button onClick={() => kirim()} disabled={!draf.trim() || sibuk}>
-          Send
-        </button>
+        <div className="kolom-kirim">
+          <button
+            className={rekam ? 'rekam' : 'ghost'}
+            onClick={mulaiRekam}
+            title="Speak your explanation"
+            aria-pressed={rekam}
+          >
+            {rekam ? '■ stop' : '🎙 talk'}
+          </button>
+          <button onClick={() => kirim()} disabled={!draf.trim() || sibuk}>
+            Send
+          </button>
+        </div>
       </div>
 
+      {rekam && <p className="status">listening… speak freely, it transcribes as you go.</p>}
       {err && <div className="err">{err}</div>}
     </div>
   );
