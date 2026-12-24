@@ -1,3 +1,5 @@
+import '@fontsource-variable/figtree';
+import '@fontsource/gochi-hand';
 import './globals.css';
 
 export const metadata = {

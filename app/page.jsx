@@ -2,10 +2,18 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { simpanSesi, semuaTopik, hapusTopik } from '@/lib/riwayat';
+import { panggilDemo, TOPIK_DEMO, JAWABAN_DEMO } from '@/lib/demo';
+import { unduhKartu } from '@/lib/kartu';
+import Murid from '@/components/Murid';
 import { tambahXP, catatHari, status as statusGamifikasi } from '@/lib/gamifikasi';
 
 const KUNCI_KEY = 'feynman.apikey';
 const KUNCI_SUARA = 'feynman.suara';
+const PILIHAN_MURID = [
+  ['kid', 'Curious 7-year-old'],
+  ['teen', 'Sharp teenager'],
+  ['skeptic', 'Skeptical professor'],
+];
 const CONTOH = ['Why the sky is blue', 'How Wi-Fi works', 'Supply and demand', 'Photosynthesis'];
 
 export default function Halaman() {
@@ -23,8 +31,20 @@ export default function Halaman() {
   const [suaraAktif, setSuaraAktif] = useState(false); // TTS
   const [rekam, setRekam] = useState(false); // mic
   const [quiz, setQuiz] = useState(null); // {soal, jawaban, grading}
+  const [karakter, setKarakter] = useState('teen');
+  const [demo, setDemo] = useState(false);
+  const [paham, setPaham] = useState(0); // meteran pemahaman murid
   const akhirRef = useRef(null);
   const recogRef = useRef(null);
+
+  function panggil(isiBody, pakaiDemo = demo) {
+    if (pakaiDemo) return panggilDemo(isiBody);
+    return fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...isiBody, karakter }),
+    }).then((r) => r.json());
+  }
 
   function muatRiwayat() {
     setRiwayat(semuaTopik());
@@ -119,15 +139,12 @@ export default function Halaman() {
     const baru = [...isi, { role: 'guru', text: teks }];
     setIsi(baru);
 
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, mode: 'chat', topik, contents: baru }),
-    })
-      .then((r) => r.json())
+    panggil({ key, mode: 'chat', topik, contents: baru })
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setIsi((s) => [...s, { role: 'murid', text: j.balasan }]);
+        if (typeof j.clarity === 'number') setPaham(j.clarity);
+        if (demo) setDraf(JAWABAN_DEMO[baru.filter((m) => m.role === 'guru').length - 1] || '');
         ucapkan(j.balasan);
         if (j.selesai) mintaLaporan([...baru, { role: 'murid', text: j.balasan }]);
       })
@@ -137,18 +154,15 @@ export default function Halaman() {
 
   function mintaLaporan(transkrip) {
     setSibuk(true);
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, mode: 'report', topik, contents: transkrip }),
-    })
-      .then((r) => r.json())
+    panggil({ key, mode: 'report', topik, contents: transkrip })
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setLaporan(j.report);
-        simpanSesi({ topic: topik, ...j.report });
-        tambahXP(j.report.mastery || 0);
-        catatHari();
+        if (!demo) {
+          simpanSesi({ topic: topik, ...j.report });
+          tambahXP(j.report.mastery || 0);
+          catatHari();
+        }
         muatRiwayat();
         setTahap('selesai');
       })
@@ -162,12 +176,7 @@ export default function Halaman() {
   // ====== Blind-spot quiz ======
   function mulaiQuiz() {
     setQuiz({ soal: null, jawaban: [], grading: null });
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, mode: 'quiz', topik, contents: isi }),
-    })
-      .then((r) => r.json())
+    panggil({ key, mode: 'quiz', topik, contents: isi })
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setQuiz((q) => ({ ...q, soal: j.quiz }));
@@ -186,18 +195,13 @@ export default function Halaman() {
   function kirimQuiz() {
     if (!quiz?.soal) return;
     setSibuk(true);
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    panggil({
         key,
         mode: 'grade',
         topik,
         contents: isi,
         extra: quiz.soal.map((s, i) => ({ question: s, answer: quiz.jawaban[i] || '' })),
-      }),
-    })
-      .then((r) => r.json())
+      })
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setQuiz((q) => ({ ...q, grading: j.grading }));
@@ -205,28 +209,29 @@ export default function Halaman() {
           (a, r) => a + (r.verdict === 'pass' ? 10 : r.verdict === 'partial' ? 5 : 0),
           0
         );
-        tambahXP(bonus);
+        if (!demo) tambahXP(bonus);
         muatRiwayat();
       })
       .catch((e) => setErr('Grading failed: ' + e.message))
       .finally(() => setSibuk(false));
   }
 
-  function mulai() {
-    if (!topik.trim() || !key.trim()) return;
+  function mulai(pakaiDemo = false) {
+    const t = pakaiDemo ? TOPIK_DEMO : topik;
+    if (!t.trim() || (!pakaiDemo && !key.trim()) || sibuk) return;
+    setDemo(pakaiDemo);
+    setPaham(0);
+    setTopik(t);
     setErr(null);
-    const pembuka = `I want to teach you about: ${topik}. Ask me to explain it in my own words.`;
+    const pembuka = `I want to teach you about: ${t}. Ask me to explain it in my own words.`;
     setIsi([{ role: 'guru', text: pembuka }]);
     setSibuk(true);
-    fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, mode: 'chat', topik, contents: [{ role: 'guru', text: pembuka }] }),
-    })
-      .then((r) => r.json())
+    panggil({ key, mode: 'chat', topik: t, contents: [{ role: 'guru', text: pembuka }] }, pakaiDemo)
       .then((j) => {
         if (j.error) throw new Error(j.error);
         setIsi((s) => [...s, { role: 'murid', text: j.balasan }]);
+        setPaham(j.clarity || 0);
+        if (pakaiDemo) setDraf(JAWABAN_DEMO[0]);
         ucapkan(j.balasan);
         setTahap('sesi');
       })
@@ -240,33 +245,95 @@ export default function Halaman() {
     setIsi([]);
     setLaporan(null);
     setQuiz(null);
-    setTopik(prefill);
+    setDemo(false);
+    setPaham(0);
+    setDraf('');
+    setTopik(demo ? '' : prefill);
     setErr(null);
     muatRiwayat();
   }
 
+  const statPil = stat && stat.xp > 0 && (
+    <div className="stat">
+      <strong>{stat.level}</strong>
+      <span>{stat.xp} XP</span>
+      <span>🔥 {stat.totalHari} day{stat.totalHari === 1 ? '' : 's'}</span>
+      {stat.levelBerikut && (
+        <span className="stat-sisa">{stat.keBerikut} XP to {stat.levelBerikut.nama}</span>
+      )}
+    </div>
+  );
+
+  const kepala = (
+    <header className="kepala">
+      <button className="merek" onClick={() => ulang()}>
+        <svg viewBox="0 0 56 20" aria-hidden="true">
+          <path d="M2 10 q4 -8 8 0 t8 0 t8 0 t8 0" />
+          <path d="M34 10 L52 2 M34 10 L52 18" />
+          <circle cx="34" cy="10" r="2.5" />
+        </svg>
+        Feynman
+      </button>
+      {statPil}
+    </header>
+  );
+
   // ====== MULAI: kunci API + topik + mastery map ======
   if (tahap === 'mulai') {
     return (
-      <div className="wrap">
-        <h1>Feynman</h1>
-        <p className="sub">
-          You don't truly understand a topic until you can teach it. Explain yours — out loud or in
-          text — to a curious student that won't stop asking questions.
-        </p>
+      <div className="layar">
+        {kepala}
+        <main className="depan">
+          <section className="hero">
+            <h1>Think you get it?<br />Teach it to me.</h1>
+            <p>
+              Explain any topic out loud or in text. Your AI student keeps asking until the gaps in
+              your explanation have nowhere to hide.
+            </p>
+            <div className="hero-murid">
+              <Murid mood={sibuk ? 'thinking' : topik.trim() ? 'listening' : 'curious'} />
+              <div className="ucap" aria-live="polite">
+                {sibuk
+                  ? 'Hold on, getting my notebook…'
+                  : topik.trim()
+                    ? `Ooh, "${topik.trim()}". I know nothing about it. Go!`
+                    : 'So… what are we learning today?'}
+              </div>
+            </div>
+          </section>
 
-        {stat && stat.xp > 0 && (
-          <div className="statbar">
-            <span className="lvl">{stat.level}</span>
-            <span>{stat.xp} XP{stat.levelBerikut && ` · ${stat.keBerikut} to ${stat.levelBerikut.nama}`}</span>
-            <span className="streak">🔥 {stat.totalHari} day{stat.totalHari > 1 ? 's' : ''}</span>
-          </div>
-        )}
+          <section className="kertas" aria-label="Start a lesson">
+            <label htmlFor="topik">What are you teaching today?</label>
+            <input
+              id="topik"
+              className="besar"
+              value={topik}
+              onChange={(e) => setTopik(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && mulai()}
+              placeholder="How vaccines work"
+              autoComplete="off"
+            />
+            <div className="contoh">
+              {CONTOH.map((c) => (
+                <button key={c} className="chip" aria-pressed={topik === c} onClick={() => setTopik(c)}>
+                  {c}
+                </button>
+              ))}
+            </div>
 
-        <div className="start">
-          <div>
-            <label htmlFor="kunci">Gemini API key (free — stays in your browser)</label>
-            <div className="tulis" style={{ marginTop: 6 }}>
+            <fieldset>
+              <legend>Who is your student?</legend>
+              <div className="contoh">
+                {PILIHAN_MURID.map(([id, nama]) => (
+                  <button key={id} className="chip" aria-pressed={karakter === id} onClick={() => setKarakter(id)}>
+                    {nama}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+
+            <label htmlFor="kunci">Gemini API key</label>
+            <div className="baris">
               <input
                 id="kunci"
                 type="password"
@@ -277,249 +344,258 @@ export default function Halaman() {
                 }}
                 placeholder="AIza..."
               />
-              <button onClick={simpanKey} disabled={!key.trim() || keyTersimpan}>
-                {keyTersimpan ? 'Saved' : 'Save'}
+              <button className="garis" onClick={simpanKey} disabled={!key.trim() || keyTersimpan}>
+                {keyTersimpan ? 'Saved ✓' : 'Save'}
               </button>
             </div>
-          </div>
+            <p className="kecil">
+              Free at{' '}
+              <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                aistudio.google.com/apikey
+              </a>
+              . Saved only in your browser.
+            </p>
 
-          <div>
-            <label htmlFor="topik">What are you teaching today?</label>
-            <input
-              id="topik"
-              value={topik}
-              onChange={(e) => setTopik(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && mulai()}
-              placeholder="e.g. How vaccines work"
-            />
-            <div style={{ marginTop: 10 }}>
-              {CONTOH.map((c) => (
-                <span key={c} style={{ marginRight: 8 }}>
-                  <button className="ghost" style={{ fontSize: '0.8rem', padding: '4px 10px' }} onClick={() => setTopik(c)}>
-                    {c}
-                  </button>
-                </span>
-              ))}
-            </div>
-          </div>
-
-          <button onClick={mulai} disabled={!topik.trim() || !key.trim() || sibuk}>
-            {sibuk ? 'Waking up your student…' : 'Start teaching'}
-          </button>
-        </div>
+            <button className="utama" onClick={() => mulai()} disabled={!topik.trim() || !key.trim() || sibuk}>
+              {sibuk ? 'Waking up your student…' : 'Start teaching'}
+            </button>
+            <button className="polos demo-tombol" onClick={() => mulai(true)} disabled={sibuk}>
+              No key? Try a scripted demo
+            </button>
+            {err && <div className="err" role="alert">{err}</div>}
+          </section>
+        </main>
 
         {riwayat.length > 0 && (
-          <div className="riwayat">
-            <h3 className="bagian">Mastery map — topics you have taught</h3>
-            {riwayat.map((t) => (
-              <div className="rkartu" key={t.topic}>
-                <div className="rkepala">
-                  <strong>{t.topic}</strong>
-                  <span className="rskor">
-                    {t.terakhir.mastery}
-                    {t.tren !== null && (
-                      <span className={t.tren >= 0 ? 'naik' : 'turun'}>
-                        {' '}
-                        {t.tren >= 0 ? '▲' : '▼'} {Math.abs(t.tren)}
-                      </span>
-                    )}
-                    <span className="rhitung"> · {t.sesi.length} session{t.sesi.length > 1 ? 's' : ''}</span>
-                  </span>
-                </div>
-                {t.terakhir.remaining?.length > 0 && (
-                  <p className="rlemah">Still shaky: {t.terakhir.remaining.join('; ')}</p>
-                )}
-                <div className="raksi">
-                  <button className="ghost" style={{ fontSize: '0.8rem', padding: '4px 12px' }} onClick={() => ulang(t.topic)}>
-                    Teach again
-                  </button>
-                  <button
-                    className="ghost"
-                    style={{ fontSize: '0.8rem', padding: '4px 12px' }}
-                    onClick={() => {
-                      hapusTopik(t.topic);
-                      muatRiwayat();
-                    }}
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <section className="peta">
+            <h2>Your mastery map</h2>
+            <div className="peta-grid">
+              {riwayat.map((t) => (
+                <article className="rkartu" key={t.topic}>
+                  <div className="rkepala">
+                    <Cincin nilai={t.terakhir.mastery} kecil />
+                    <div>
+                      <h3>{t.topic}</h3>
+                      <p>
+                        {t.sesi.length} session{t.sesi.length > 1 ? 's' : ''}
+                        {t.tren !== null && (
+                          <span className={t.tren >= 0 ? 'naik' : 'turun'}>
+                            {' '}
+                            {t.tren >= 0 ? '▲' : '▼'} {Math.abs(t.tren)}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  {t.terakhir.remaining?.length > 0 && (
+                    <p className="rlemah">Still shaky: {t.terakhir.remaining.join('; ')}</p>
+                  )}
+                  <div className="baris">
+                    <button className="garis" onClick={() => ulang(t.topic)}>Teach again</button>
+                    <button
+                      className="polos"
+                      onClick={() => {
+                        hapusTopik(t.topic);
+                        muatRiwayat();
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
         )}
 
-        {err && <div className="err">{err}</div>}
-
-        <footer>
-          Get a free key at aistudio.google.com/apikey. Conversations are sent to Google's Gemini
-          API and are not stored by this app.
-        </footer>
+        <footer>Conversations are sent to Google's Gemini API and are not stored by this app.</footer>
       </div>
     );
   }
 
   // ====== SELESAI: laporan + quiz ======
   if (tahap === 'selesai' && laporan) {
-    const warna = laporan.mastery >= 70 ? 'var(--accent)' : laporan.mastery >= 40 ? 'var(--amber)' : '#b45309';
     return (
-      <div className="wrap">
-        <div className="laporan">
-          <h2>Session report</h2>
-          <p className="sub" style={{ marginBottom: 18 }}>
-            What you actually demonstrated while teaching <strong>{laporan.topic}</strong>.
-          </p>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 14 }}>
-            <span className="skor" style={{ color: warna }}>{laporan.mastery}</span>
-            <span style={{ color: 'var(--muted)' }}>/ 100 demonstrated understanding</span>
+      <div className="layar sempit">
+        {kepala}
+        <main>
+          <section className="rapor">
+            <Cincin nilai={laporan.mastery} />
+            <div>
+              <h1>
+                {laporan.mastery >= 70 ? 'I actually get it now!' : laporan.mastery >= 40 ? 'I kind of get it…' : "I'm still pretty lost."}
+              </h1>
+              <p>What you demonstrated while teaching <strong>{laporan.topic}</strong>.</p>
+            </div>
+            <Murid mood={laporan.mastery >= 70 ? 'happy' : laporan.mastery >= 40 ? 'thinking' : 'curious'} />
+          </section>
+
+          {demo && <p className="tanda-demo">Sample report from the scripted demo.</p>}
+
+          <div className="hasil">
+            {[
+              ['solid', 'Solid', laporan.strong],
+              ['ditutup', 'Gaps you closed', laporan.closed],
+              ['goyah', 'Still shaky', laporan.remaining],
+            ].map(([kelas, judul, daftar]) =>
+              daftar?.length > 0 ? (
+                <section key={kelas} className={`kolom ${kelas}`}>
+                  <h2>{judul}</h2>
+                  <ul>{daftar.map((s, i) => <li key={i}>{s}</li>)}</ul>
+                </section>
+              ) : null
+            )}
           </div>
 
-          {stat && (
-            <p className="statbar" style={{ marginTop: 10 }}>
-              <span className="lvl">{stat.level}</span>
-              <span>{stat.xp} XP{stat.levelBerikut && ` · ${stat.keBerikut} to ${stat.levelBerikut.nama}`}</span>
-              <span className="streak">🔥 {stat.totalHari} day streak</span>
-            </p>
-          )}
-
-          <h3 className="bagian">Solid</h3>
-          <ul>{laporan.strong?.map((s, i) => <li key={i}>{s}</li>)}</ul>
-
-          {laporan.closed?.length > 0 && (
-            <>
-              <h3 className="bagian">Gaps you closed this session</h3>
-              <ul>{laporan.closed.map((s, i) => <li key={i}>{s}</li>)}</ul>
-            </>
-          )}
-
-          {laporan.remaining?.length > 0 && (
-            <>
-              <h3 className="bagian">Still shaky</h3>
-              <ul>{laporan.remaining.map((s, i) => <li key={i}>{s}</li>)}</ul>
-            </>
-          )}
-
           {laporan.next_step && (
-            <>
-              <h3 className="bagian">Next step</h3>
-              <p style={{ marginTop: 4 }}>{laporan.next_step}</p>
-            </>
+            <section className="lanjut">
+              <h2>Next step</h2>
+              <p>{laporan.next_step}</p>
+            </section>
           )}
 
           {/* ===== Blind-spot quiz ===== */}
-          {!quiz && (
-            <div className="quiz-offer">
-              <h3 className="bagian">Blind spots</h3>
-              <p style={{ marginTop: 4 }}>
-                Explaining well is not the same as understanding. Take a 3-question check and find
-                out which is which — worth up to 30 bonus XP.
-              </p>
-              <button onClick={mulaiQuiz} disabled={sibuk}>Test my understanding</button>
-            </div>
-          )}
+          <section className="kertas quiz">
+            {!quiz && (
+              <>
+                <h2>Check your blind spots</h2>
+                <p>Explaining well isn't the same as understanding. Three questions, up to 30 bonus XP.</p>
+                <button className="utama" onClick={mulaiQuiz} disabled={sibuk}>Test my understanding</button>
+              </>
+            )}
 
-          {quiz && !quiz.soal && <p className="status">writing your quiz…</p>}
+            {quiz && !quiz.soal && <p className="status">Writing your quiz…</p>}
 
-          {quiz?.soal && !quiz.grading && (
-            <div className="quiz">
-              <h3 className="bagian">Check-understanding quiz</h3>
-              {quiz.soal.map((s, i) => (
-                <div key={i} className="qsoal">
-                  <p><strong>{i + 1}.</strong> {s}</p>
-                  <textarea
-                    value={quiz.jawaban[i] || ''}
-                    onChange={(e) => jawabQuiz(i, e.target.value)}
-                    placeholder="Answer in your own words…"
-                    aria-label={`Answer to question ${i + 1}`}
-                  />
-                </div>
-              ))}
-              <button onClick={kirimQuiz} disabled={sibuk || quiz.jawaban.filter(Boolean).length < quiz.soal.length}>
-                Submit answers
-              </button>
-            </div>
-          )}
+            {quiz?.soal && !quiz.grading && (
+              <>
+                {quiz.soal.map((s, i) => (
+                  <div key={i} className="qsoal">
+                    <label htmlFor={`q${i}`}>{i + 1}. {s}</label>
+                    <textarea
+                      id={`q${i}`}
+                      value={quiz.jawaban[i] || ''}
+                      onChange={(e) => jawabQuiz(i, e.target.value)}
+                      placeholder="Answer in your own words…"
+                    />
+                  </div>
+                ))}
+                <button
+                  className="utama"
+                  onClick={kirimQuiz}
+                  disabled={sibuk || quiz.jawaban.filter(Boolean).length < quiz.soal.length}
+                >
+                  {sibuk ? 'Grading…' : 'Submit answers'}
+                </button>
+              </>
+            )}
 
-          {quiz?.grading && (
-            <div className="quiz">
-              <h3 className="bagian">Quiz results</h3>
-              {quiz.grading.results.map((r, i) => (
-                <div key={i} className={`qhasil ${r.verdict}`}>
-                  <span className="qverdict">{r.verdict === 'pass' ? '✓ pass' : r.verdict === 'partial' ? '~ partial' : '✗ miss'}</span>
-                  <p>{r.feedback}</p>
-                </div>
-              ))}
-              <p style={{ marginTop: 10 }}>{quiz.grading.overall}</p>
-            </div>
-          )}
+            {quiz?.grading && (
+              <>
+                <h2>Quiz results</h2>
+                {quiz.grading.results.map((r, i) => (
+                  <div key={i} className={`qhasil ${r.verdict}`}>
+                    <strong>{r.verdict === 'pass' ? '✓ Pass' : r.verdict === 'partial' ? '~ Partial' : '✗ Miss'}</strong>
+                    <p>{r.feedback}</p>
+                  </div>
+                ))}
+                <p>{quiz.grading.overall}</p>
+              </>
+            )}
+          </section>
 
-          <div style={{ marginTop: 26, display: 'flex', gap: 10 }}>
-            <button onClick={ulang}>Teach another topic</button>
-            <button className="ghost" onClick={() => ulang(laporan.topic)}>Teach this again</button>
+          {err && <div className="err" role="alert">{err}</div>}
+
+          <div className="baris aksi">
+            <button className="utama" onClick={() => ulang()}>Teach another topic</button>
+            <button className="garis" onClick={() => ulang(laporan.topic)}>Teach this again</button>
+            <button className="garis" onClick={() => unduhKartu(laporan, demo)}>Download score card</button>
           </div>
-        </div>
+        </main>
       </div>
     );
   }
 
   // ====== SESI: chat ======
+  const jawabanGuru = Math.max(0, isi.filter((m) => m.role === 'guru').length - 1);
+
   return (
-    <div className="wrap">
-      <div className="topik-bar">
-        <span className="t">Teaching: {topik}</span>
-        <button
-          className="ghost"
-          style={{ fontSize: '0.75rem', padding: '4px 10px', marginLeft: 'auto' }}
-          onClick={toggleSuara}
-          aria-pressed={suaraAktif}
-        >
-          {suaraAktif ? '🔊 voice on' : '🔇 voice off'}
-        </button>
-        <button className="ghost" style={{ fontSize: '0.75rem', padding: '4px 10px' }} onClick={ulang}>
-          End session
-        </button>
-      </div>
-
-      <div className="chat">
-        {isi.map((m, i) => (
-          <div key={i} className={`bubble ${m.role}`}>
-            {m.text}
+    <div className="layar sesi">
+      {kepala}
+      <main className="kelas">
+        <aside className="samping">
+          <Murid mood={sibuk ? 'thinking' : paham >= 80 ? 'happy' : rekam || draf ? 'listening' : 'curious'} />
+          <div>
+            <h1>{topik}</h1>
+            <p>{jawabanGuru} explanation{jawabanGuru === 1 ? '' : 's'} given</p>
           </div>
-        ))}
-        {sibuk && <div className="status">your student is thinking…</div>}
-        <div ref={akhirRef} />
-      </div>
+          <div className="meter">
+            <label htmlFor="paham">How much I get it: {paham}%</label>
+            <progress id="paham" max="100" value={paham} />
+          </div>
+          {demo && <p className="tanda-demo">Scripted demo, no AI. Just press Send.</p>}
+          <div className="baris">
+            <button className="garis" onClick={toggleSuara} aria-pressed={suaraAktif}>
+              {suaraAktif ? '🔊 Voice on' : '🔇 Voice off'}
+            </button>
+            <button className="polos" onClick={() => ulang()}>End session</button>
+          </div>
+        </aside>
 
-      <div className="tulis">
-        <textarea
-          value={draf}
-          onChange={(e) => setDraf(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              kirim();
-            }
-          }}
-          placeholder="Explain it in your own words…"
-          aria-label="Your explanation"
-        />
-        <div className="kolom-kirim">
-          <button
-            className={rekam ? 'rekam' : 'ghost'}
-            onClick={mulaiRekam}
-            title="Speak your explanation"
-            aria-pressed={rekam}
-          >
-            {rekam ? '■ stop' : '🎙 talk'}
-          </button>
-          <button onClick={() => kirim()} disabled={!draf.trim() || sibuk}>
-            Send
-          </button>
-        </div>
-      </div>
+        <section className="papan">
+          <div className="chat" aria-live="polite">
+            {isi.map((m, i) => (
+              <div key={i} className={`bubble ${m.role}`}>
+                {m.text}
+              </div>
+            ))}
+            {sibuk && (
+              <div className="bubble murid mikir" aria-label="Your student is thinking">
+                <i /><i /><i />
+              </div>
+            )}
+            <div ref={akhirRef} />
+          </div>
 
-      {rekam && <p className="status">listening… speak freely, it transcribes as you go.</p>}
-      {err && <div className="err">{err}</div>}
+          {err && <div className="err" role="alert">{err}</div>}
+
+          <div className="tulis">
+            <textarea
+              value={draf}
+              onChange={(e) => setDraf(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  kirim();
+                }
+              }}
+              placeholder={rekam ? 'Listening… speak freely' : 'Explain it in your own words…'}
+              aria-label="Your explanation"
+            />
+            <div className="baris">
+              <button className={rekam ? 'rekam' : 'garis'} onClick={mulaiRekam} aria-pressed={rekam}>
+                {rekam ? '■ Stop' : '🎙 Talk'}
+              </button>
+              <button className="utama" onClick={() => kirim()} disabled={!draf.trim() || sibuk}>
+                Send
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function Cincin({ nilai, kecil = false }) {
+  const warna = nilai >= 70 ? 'var(--hijau)' : nilai >= 40 ? 'var(--kuning)' : 'var(--merah)';
+  return (
+    <div
+      className={`cincin${kecil ? ' kecil-c' : ''}`}
+      style={{ '--n': nilai, '--c': warna }}
+      role="img"
+      aria-label={`Mastery ${nilai} out of 100`}
+    >
+      <span>{nilai}</span>
     </div>
   );
 }
