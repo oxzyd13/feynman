@@ -4,6 +4,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { simpanSesi, semuaTopik, hapusTopik } from '@/lib/riwayat';
 import { panggilDemo, TOPIK_DEMO, JAWABAN_DEMO } from '@/lib/demo';
 import { unduhKartu } from '@/lib/kartu';
+import Duel from '@/components/Duel';
 import Murid from '@/components/Murid';
 import { tambahXP, catatHari, status as statusGamifikasi } from '@/lib/gamifikasi';
 
@@ -278,6 +279,22 @@ export default function Halaman() {
     </header>
   );
 
+  function mulaiDuel(pakaiDemo) {
+    setDemo(pakaiDemo);
+    if (pakaiDemo) setTopik(TOPIK_DEMO);
+    setErr(null);
+    setTahap('duel');
+  }
+
+  if (tahap === 'duel') {
+    return (
+      <div className="layar sempit">
+        {kepala}
+        <Duel topik={topik} demo={demo} panggil={(b) => panggil({ key, ...b })} keluar={() => ulang()} />
+      </div>
+    );
+  }
+
   // ====== MULAI: kunci API + topik + mastery map ======
   if (tahap === 'mulai') {
     return (
@@ -359,9 +376,18 @@ export default function Halaman() {
             <button className="utama" onClick={() => mulai()} disabled={!topik.trim() || !key.trim() || sibuk}>
               {sibuk ? 'Waking up your student…' : 'Start teaching'}
             </button>
-            <button className="polos demo-tombol" onClick={() => mulai(true)} disabled={sibuk}>
-              No key? Try a scripted demo
+            <button
+              className="garis duel-tombol"
+              onClick={() => mulaiDuel(false)}
+              disabled={!topik.trim() || !key.trim() || sibuk}
+            >
+              ⚔️ Duel a friend
             </button>
+            <p className="demo-baris">
+              No key?
+              <button className="polos" onClick={() => mulai(true)} disabled={sibuk}>Solo demo</button>
+              <button className="polos" onClick={() => mulaiDuel(true)} disabled={sibuk}>Duel demo</button>
+            </p>
             {err && <div className="err" role="alert">{err}</div>}
           </section>
         </main>

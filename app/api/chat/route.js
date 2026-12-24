@@ -1,4 +1,4 @@
-import { SYSTEM_PROMPT, REPORT_PROMPT, QUIZ_PROMPT, GRADE_PROMPT, KARAKTER, CLARITY_RULE } from '@/lib/prompt';
+import { SYSTEM_PROMPT, REPORT_PROMPT, QUIZ_PROMPT, GRADE_PROMPT, KARAKTER, CLARITY_RULE, DUEL_PROMPT } from '@/lib/prompt';
 import { tanyaGemini, kontenKeParts } from '@/lib/gemini';
 
 function parseJson(teks) {
@@ -46,6 +46,21 @@ export async function POST(req) {
         },
       ]);
       return Response.json({ grading: parseJson(hasil) });
+    }
+
+    if (mode === 'duel') {
+      const hasil = await tanyaGemini(key, [
+        { role: 'user', parts: [{ text: `${DUEL_PROMPT}\n\nTopic: ${topik}\n\n${JSON.stringify(extra)}` }] },
+      ]);
+      const v = parseJson(hasil);
+      const angka = (n) => Math.max(0, Math.min(10, Math.round(Number(n) || 0)));
+      const players = [0, 1].map((i) => {
+        const p = v.players?.[i] || {};
+        return { clarity: angka(p.clarity), accuracy: angka(p.accuracy), example: angka(p.example), comment: String(p.comment || '') };
+      });
+      // pemenang dihitung di sini biar selalu cocok dengan skornya
+      const [a, b] = players.map((p) => p.clarity + p.accuracy + p.example);
+      return Response.json({ verdict: { players, winner: a === b ? 0 : a > b ? 1 : 2, reason: String(v.reason || '') } });
     }
 
     // mode "chat"

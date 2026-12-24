@@ -228,3 +228,20 @@ fieldset .contoh { margin-bottom: 20px; }
 .meter progress::-webkit-progress-value { background: var(--kuning); transition: width 0.6s; }
 .meter progress::-moz-progress-bar { background: var(--kuning); }
 .tanda-demo { color: var(--kuning); font-size: 0.85rem; }
+
+/* ---------- duel ---------- */
+.duel-tombol { width: 100%; margin-top: 16px; padding: 13px; }
+.demo-baris { text-align: center; font-size: 0.9rem; margin: 14px 0 0; }
+.duel { padding-bottom: 24px; }
+.duel-kepala { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.duel-kepala h1 { font-size: 2rem; overflow-wrap: anywhere; }
+.duel .kertas { margin-top: 24px; }
+.duel .kertas textarea { min-height: 150px; }
+.timer { font-family: var(--tangan); font-size: 2rem; font-variant-numeric: tabular-nums; }
+.timer.genting { color: #c0391f; }
+.tanya-murid { font-family: var(--tangan); font-size: 1.35rem; }
+.oper { text-align: center; padding: 30px 0; }
+.oper .murid-svg { width: 140px; }
+.oper h2 { font-size: 2.2rem; margin-top: 12px; }
+.oper .juara { color: var(--kuning); font-size: 3rem; }
+details summary { cursor: pointer; text-decoration: underline; }
